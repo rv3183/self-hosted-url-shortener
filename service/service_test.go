@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"os"
 	"testing"
 
@@ -12,6 +13,11 @@ import (
 type MockDatabase struct {
 	urls map[string]*model.URL
 	id   int64
+
+	// updateErr, when set, is returned by UpdateURL without touching state
+	updateErr error
+	// updateCalls records every UpdateURL invocation (code, destination)
+	updateCalls [][2]string
 }
 
 // NewMockDatabase creates a new mock database
@@ -66,6 +72,10 @@ func (m *MockDatabase) DeleteURL(shortCode string) error {
 
 // UpdateURL updates a URL in the mock database
 func (m *MockDatabase) UpdateURL(shortCode, longURL string) error {
+	m.updateCalls = append(m.updateCalls, [2]string{shortCode, longURL})
+	if m.updateErr != nil {
+		return m.updateErr
+	}
 	u, ok := m.urls[shortCode]
 	if !ok {
 		return &model.ErrURLNotFound{Code: shortCode}
@@ -304,4 +314,165 @@ func TestGenerateQRCode(t *testing.T) {
 	if len(qrCode) == 0 {
 		t.Errorf("Expected QR code to be generated, got empty byte slice")
 	}
+}
+
+func TestUpdateURL(t *testing.T) {
+	// seed creates a service with one existing URL that has some clicks
+	seed := func(t *testing.T) (*URLService, *MockDatabase, *model.URL) {
+		t.Helper()
+		mockDB := NewMockDatabase()
+		svc := New(mockDB)
+		created, err := svc.ShortenURL("https://example.com", "abc")
+		if err != nil {
+			t.Fatalf("Failed to shorten URL: %v", err)
+		}
+		mockDB.urls["abc"].Clicks = 5
+		return svc, mockDB, created
+	}
+
+	t.Run("ValidAbsoluteURL", func(t *testing.T) {
+		svc, mockDB, _ := seed(t)
+
+		if err := svc.UpdateURL("abc", "https://updated.example.org/page"); err != nil {
+			t.Fatalf("Failed to update URL: %v", err)
+		}
+		if got := mockDB.urls["abc"].LongURL; got != "https://updated.example.org/page" {
+			t.Errorf("Expected updated long URL, got '%s'", got)
+		}
+	})
+
+	t.Run("HTTPSchemeKept", func(t *testing.T) {
+		svc, mockDB, _ := seed(t)
+
+		if err := svc.UpdateURL("abc", "http://insecure.example.org"); err != nil {
+			t.Fatalf("Failed to update URL: %v", err)
+		}
+		if got := mockDB.urls["abc"].LongURL; got != "http://insecure.example.org" {
+			t.Errorf("Expected http:// scheme to be preserved, got '%s'", got)
+		}
+	})
+
+	t.Run("SchemeLessIsNormalized", func(t *testing.T) {
+		svc, mockDB, _ := seed(t)
+
+		if err := svc.UpdateURL("abc", "example.org"); err != nil {
+			t.Fatalf("Failed to update URL: %v", err)
+		}
+		if got := mockDB.urls["abc"].LongURL; got != "https://example.org" {
+			t.Errorf("Expected 'https://example.org', got '%s'", got)
+		}
+	})
+
+	t.Run("SurroundingWhitespaceTrimmed", func(t *testing.T) {
+		svc, mockDB, _ := seed(t)
+
+		if err := svc.UpdateURL("abc", "  example.net  "); err != nil {
+			t.Fatalf("Failed to update URL: %v", err)
+		}
+		if got := mockDB.urls["abc"].LongURL; got != "https://example.net" {
+			t.Errorf("Expected 'https://example.net', got '%s'", got)
+		}
+	})
+
+	invalid := []struct {
+		name  string
+		input string
+	}{
+		{"Empty", ""},
+		{"WhitespaceOnly", "   "},
+		{"NotAURL", "not a url !!!"},
+		{"JavascriptScheme", "javascript:alert(1)"},
+	}
+	for _, tc := range invalid {
+		t.Run("Rejects"+tc.name, func(t *testing.T) {
+			svc, mockDB, _ := seed(t)
+
+			err := svc.UpdateURL("abc", tc.input)
+			if err == nil {
+				t.Fatalf("Expected error for input %q, got nil", tc.input)
+			}
+			var errInvalid *model.ErrInvalidURL
+			if !errors.As(err, &errInvalid) {
+				t.Errorf("Expected *model.ErrInvalidURL, got %T: %v", err, err)
+			}
+			if len(mockDB.updateCalls) != 0 {
+				t.Errorf("Expected database not to be called, got %v", mockDB.updateCalls)
+			}
+			if got := mockDB.urls["abc"].LongURL; got != "https://example.com" {
+				t.Errorf("Expected destination unchanged, got '%s'", got)
+			}
+		})
+	}
+
+	t.Run("NotFoundPropagated", func(t *testing.T) {
+		svc, mockDB, _ := seed(t)
+
+		err := svc.UpdateURL("missing", "https://example.org")
+		var errNotFound *model.ErrURLNotFound
+		if !errors.As(err, &errNotFound) {
+			t.Fatalf("Expected *model.ErrURLNotFound, got %T: %v", err, err)
+		}
+		if errNotFound.Code != "missing" {
+			t.Errorf("Expected code 'missing', got '%s'", errNotFound.Code)
+		}
+		if _, exists := mockDB.urls["missing"]; exists {
+			t.Errorf("Expected no URL to be created for a missing code")
+		}
+	})
+
+	t.Run("DatabaseErrorPropagated", func(t *testing.T) {
+		svc, mockDB, _ := seed(t)
+		dbErr := errors.New("db down")
+		mockDB.updateErr = dbErr
+
+		err := svc.UpdateURL("abc", "https://example.org")
+		if !errors.Is(err, dbErr) {
+			t.Errorf("Expected db error to propagate, got %v", err)
+		}
+		var errInvalid *model.ErrInvalidURL
+		var errNotFound *model.ErrURLNotFound
+		if errors.As(err, &errInvalid) || errors.As(err, &errNotFound) {
+			t.Errorf("Operational error must not be classified as invalid/not-found: %v", err)
+		}
+	})
+
+	t.Run("NoOtherFieldsMutated", func(t *testing.T) {
+		svc, mockDB, created := seed(t)
+		before := *mockDB.urls["abc"]
+
+		if err := svc.UpdateURL("abc", "https://updated.example.org"); err != nil {
+			t.Fatalf("Failed to update URL: %v", err)
+		}
+
+		after := mockDB.urls["abc"]
+		if after.ID != before.ID || after.ID != created.ID {
+			t.Errorf("Expected ID %d preserved, got %d", before.ID, after.ID)
+		}
+		if after.ShortCode != "abc" {
+			t.Errorf("Expected short code 'abc' preserved, got '%s'", after.ShortCode)
+		}
+		if !after.CreatedAt.Equal(before.CreatedAt) {
+			t.Errorf("Expected created_at preserved")
+		}
+		if after.Clicks != 5 {
+			t.Errorf("Expected clicks preserved as 5, got %d", after.Clicks)
+		}
+		if len(mockDB.updateCalls) != 1 || mockDB.updateCalls[0] != [2]string{"abc", "https://updated.example.org"} {
+			t.Errorf("Expected exactly one UpdateURL call for 'abc', got %v", mockDB.updateCalls)
+		}
+	})
+
+	t.Run("OtherURLsUntouched", func(t *testing.T) {
+		svc, mockDB, _ := seed(t)
+		if _, err := svc.ShortenURL("https://other.com", "other"); err != nil {
+			t.Fatalf("Failed to shorten URL: %v", err)
+		}
+
+		if err := svc.UpdateURL("abc", "https://updated.example.org"); err != nil {
+			t.Fatalf("Failed to update URL: %v", err)
+		}
+		if got := mockDB.urls["other"].LongURL; got != "https://other.com" {
+			t.Errorf("Expected other URL unchanged, got '%s'", got)
+		}
+	})
 }
