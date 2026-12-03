@@ -64,6 +64,16 @@ func (m *MockDatabase) DeleteURL(shortCode string) error {
 	return nil
 }
 
+// UpdateURL updates a URL in the mock database
+func (m *MockDatabase) UpdateURL(shortCode, longURL string) error {
+	u, ok := m.urls[shortCode]
+	if !ok {
+		return &model.ErrURLNotFound{Code: shortCode}
+	}
+	u.LongURL = longURL
+	return nil
+}
+
 // Close is a no-op for the mock database
 func (m *MockDatabase) Close() error {
 	return nil

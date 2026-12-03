@@ -20,7 +20,9 @@
     </header>
     
     <main class="container">
-        {{ if .error }}
+        {{ if .edit }}
+            {{ template "edit-content" . }}
+        {{ else if .error }}
             {{ template "error-content" . }}
         {{ else if .urls }}
             {{ template "list" . }}

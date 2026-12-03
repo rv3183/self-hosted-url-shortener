@@ -87,6 +87,10 @@ func (m *MockURLService) ListURLs() ([]*model.URL, error) {
 	return urls, nil
 }
 
+func (m *MockURLService) UpdateURL(shortCode, longURL string) error {
+	return nil
+}
+
 func (m *MockURLService) DeleteURL(shortCode string) error {
 	if m.deleteErr != nil {
 		return m.deleteErr

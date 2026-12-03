@@ -107,6 +107,21 @@ func (s *URLService) DeleteURL(shortCode string) error {
 	return s.db.DeleteURL(shortCode)
 }
 
+// UpdateURL changes the destination of an existing short URL
+func (s *URLService) UpdateURL(shortCode, longURL string) error {
+	longURL = strings.TrimSpace(longURL)
+	if longURL == "" {
+		return &model.ErrInvalidURL{URL: longURL}
+	}
+	if !strings.HasPrefix(longURL, "http://") && !strings.HasPrefix(longURL, "https://") {
+		longURL = "https://" + longURL
+	}
+	if !util.IsValidURL(longURL) {
+		return &model.ErrInvalidURL{URL: longURL}
+	}
+	return s.db.UpdateURL(shortCode, longURL)
+}
+
 // GenerateQRCode generates a QR code for a URL
 func (s *URLService) GenerateQRCode(shortURL string) ([]byte, error) {
 	qr, err := qrcode.Encode(shortURL, qrcode.Medium, 256)

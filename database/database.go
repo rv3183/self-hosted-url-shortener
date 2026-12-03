@@ -19,6 +19,9 @@ type DatabaseInterface interface {
 	// DeleteURL deletes a URL from the database
 	DeleteURL(shortCode string) error
 
+	// UpdateURL updates only the destination (long URL) of an existing short code
+	UpdateURL(shortCode, longURL string) error
+
 	// Close closes the database connection
 	Close() error
 }

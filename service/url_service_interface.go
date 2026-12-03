@@ -19,6 +19,9 @@ type URLServiceInterface interface {
 	// DeleteURL deletes a URL
 	DeleteURL(shortCode string) error
 
+	// UpdateURL changes the destination of an existing short URL
+	UpdateURL(shortCode, longURL string) error
+
 	// GenerateQRCode generates a QR code for a URL
 	GenerateQRCode(shortURL string) ([]byte, error)
 }

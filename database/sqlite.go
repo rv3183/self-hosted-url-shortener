@@ -170,6 +170,24 @@ func (d *Database) ListURLs() ([]*model.URL, error) {
 	return urls, nil
 }
 
+// UpdateURL updates the long URL for a short code. The short code is immutable.
+func (d *Database) UpdateURL(shortCode, longURL string) error {
+	result, err := d.db.Exec(`UPDATE urls SET long_url = ? WHERE short_code = ?`, longURL, shortCode)
+	if err != nil {
+		return fmt.Errorf("failed to update URL: %w", err)
+	}
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	if rows == 0 {
+		return &model.ErrURLNotFound{Code: shortCode}
+	}
+
+	return nil
+}
+
 // DeleteURL deletes a URL by its short code
 func (d *Database) DeleteURL(shortCode string) error {
 	query := `
