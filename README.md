@@ -182,7 +182,9 @@ curl http://localhost:8080/api/url/my-link
 #### Update a URL's destination
 
 ```bash
-curl -X PUT http://localhost:8080/api/url/my-link   -H "Content-Type: application/json"   -d '{"long_url": "https://example.com/new/destination"}'
+curl -X PUT http://localhost:8080/api/url/my-link \
+  -H "Content-Type: application/json" \
+  -d '{"long_url": "https://example.com/new/destination"}'
 ```
 
 Only the destination can be changed; the short code is immutable. The request body must be a single JSON object that contains only `long_url` (unknown fields and trailing data are rejected, and the body is limited to 1 MiB). A successful update returns `204 No Content` with no body. Errors are returned as plain text:
