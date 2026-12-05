@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"net/http"
+	neturl "net/url"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -19,6 +22,9 @@ import (
 
 // Define a custom key type to avoid collisions in context values
 type contextKey string
+
+// maxBodyBytes limits request body size for update endpoints
+const maxBodyBytes = 1 << 20
 
 // Define context keys
 const currentYearKey contextKey = "currentYear"
@@ -85,11 +91,14 @@ func (h *HTTPHandler) SetupRoutes(router chi.Router, username, password string) 
 		r.Post("/shorten", h.shortenURLHandler)
 		r.Get("/qr/{code}", h.qrCodeHandler)
 		r.Get("/delete/{code}", h.deleteURLHandler)
+		r.Get("/urls/{code}/edit", h.editURLPageHandler)
+		r.Post("/urls/{code}/edit", h.editURLSubmitHandler)
 
 		r.Route("/api", func(r chi.Router) {
 			r.Post("/shorten", h.apiShortenURLHandler)
 			r.Get("/urls", h.apiListURLsHandler)
 			r.Get("/url/{code}", h.apiGetURLHandler)
+			r.Put("/url/{code}", h.apiUpdateURLHandler)
 			r.Delete("/url/{code}", h.apiDeleteURLHandler)
 		})
 	})
@@ -150,6 +159,7 @@ func (h *HTTPHandler) listURLsHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err = h.templates.ExecuteTemplate(w, "base.html", map[string]any{
 		"urls":        urls,
+		"updated":     r.URL.Query().Get("updated"),
 		"baseURL":     h.baseURL,
 		"currentYear": r.Context().Value(currentYearKey),
 	}); err != nil {
@@ -350,6 +360,107 @@ func (h *HTTPHandler) apiDeleteURLHandler(w http.ResponseWriter, r *http.Request
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"message": "URL deleted successfully"})
+}
+
+// renderEdit renders the edit form, optionally with an error message
+func (h *HTTPHandler) renderEdit(w http.ResponseWriter, r *http.Request, status int, code, longURL, msg string) {
+	w.WriteHeader(status)
+	if err := h.templates.ExecuteTemplate(w, "base.html", map[string]any{
+		"edit":        true,
+		"editCode":    code,
+		"long_url":    longURL,
+		"error":       msg,
+		"currentYear": r.Context().Value(currentYearKey),
+	}); err != nil {
+		log.Printf("failed to execute edit template: %v", err)
+	}
+}
+
+// editURLPageHandler renders the edit form for a short URL
+func (h *HTTPHandler) editURLPageHandler(w http.ResponseWriter, r *http.Request) {
+	code := chi.URLParam(r, "code")
+
+	url, err := h.urlService.GetURL(code)
+	if err != nil {
+		h.renderError(w, r, http.StatusInternalServerError, "Failed to retrieve URL")
+		return
+	}
+	if url == nil {
+		h.renderError(w, r, http.StatusNotFound, "URL not found")
+		return
+	}
+
+	h.renderEdit(w, r, http.StatusOK, code, url.LongURL, "")
+}
+
+// editURLSubmitHandler handles the edit form submission
+func (h *HTTPHandler) editURLSubmitHandler(w http.ResponseWriter, r *http.Request) {
+	code := chi.URLParam(r, "code")
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := r.ParseForm(); err != nil {
+		h.renderError(w, r, http.StatusBadRequest, "Invalid form data")
+		return
+	}
+	longURL := r.PostForm.Get("long_url")
+
+	if err := h.urlService.UpdateURL(code, longURL); err != nil {
+		var errNotFound *model.ErrURLNotFound
+		var errInvalid *model.ErrInvalidURL
+		switch {
+		case errors.As(err, &errNotFound):
+			h.renderError(w, r, http.StatusNotFound, "URL not found")
+		case errors.As(err, &errInvalid):
+			h.renderEdit(w, r, http.StatusBadRequest, code, longURL, "Please enter a valid URL")
+		default:
+			log.Printf("failed to update URL %s: %v", code, err)
+			h.renderError(w, r, http.StatusInternalServerError, "Failed to update URL")
+		}
+		return
+	}
+
+	http.Redirect(w, r, "/urls?updated="+neturl.QueryEscape(code), http.StatusSeeOther)
+}
+
+// apiUpdateURLHandler handles API destination updates
+func (h *HTTPHandler) apiUpdateURLHandler(w http.ResponseWriter, r *http.Request) {
+	code := chi.URLParam(r, "code")
+
+	var request struct {
+		LongURL string `json:"long_url"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&request); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	// Reject trailing data after the first JSON value (single object only)
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(request.LongURL) == "" {
+		http.Error(w, "long_url is required", http.StatusBadRequest)
+		return
+	}
+
+	if err := h.urlService.UpdateURL(code, request.LongURL); err != nil {
+		var errNotFound *model.ErrURLNotFound
+		var errInvalid *model.ErrInvalidURL
+		switch {
+		case errors.As(err, &errNotFound):
+			http.Error(w, "URL not found", http.StatusNotFound)
+		case errors.As(err, &errInvalid):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		default:
+			log.Printf("failed to update URL %s: %v", code, err)
+			http.Error(w, "Failed to update URL", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // classifyServiceError maps service errors to HTTP status codes and safe messages

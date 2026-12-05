@@ -1,0 +1,20 @@
+{{ define "edit-content" }}
+<section class="edit-url">
+    <h2>Edit Destination</h2>
+    {{ if .error }}
+    <div class="error" role="alert">{{ .error }}</div>
+    {{ end }}
+    <form method="post" action="/urls/{{ .editCode }}/edit">
+        <div class="form-group">
+            <label for="code">Short code</label>
+            <input type="text" id="code" value="{{ .editCode }}" readonly>
+        </div>
+        <div class="form-group">
+            <label for="long_url">Destination URL</label>
+            <input type="text" id="long_url" name="long_url" value="{{ .long_url }}" required>
+        </div>
+        <button type="submit" class="btn">Save</button>
+        <a href="/urls" class="btn">Cancel</a>
+    </form>
+</section>
+{{ end }}
