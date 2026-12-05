@@ -6,6 +6,7 @@ A simple, self-hosted URL shortener built with Go and SQLite. Create short, easy
 
 - Web interface to create, manage, and track shortened URLs
 - Custom short codes for memorable links
+- Edit the destination of an existing short URL without changing its short code
 - QR code generation for any short link
 - Click tracking per URL
 - REST API for programmatic access
@@ -17,7 +18,7 @@ A simple, self-hosted URL shortener built with Go and SQLite. Create short, easy
 
 > **Read this before exposing the application to the internet.**
 
-This application has **no authentication by default**. Without authentication, anyone who can reach the server can create, view, and delete all URLs.
+This application has **no authentication by default**. Without authentication, anyone who can reach the server can create, view, edit, and delete all URLs.
 
 ### Safe to run without authentication
 
@@ -40,7 +41,7 @@ Pass `--username` and `--password` at startup. Both flags must be provided toget
   --password your-secret-password
 ```
 
-Short link redirects (`/{code}`) are always public so that anyone clicking a link is redirected without being prompted for a password. Only the management pages, admin API, and QR endpoints are protected.
+Short link redirects (`/{code}`) are always public so that anyone clicking a link is redirected without being prompted for a password. Only the management pages (including the edit pages), admin API, and QR endpoints are protected.
 
 ### Docker with authentication
 
@@ -124,6 +125,15 @@ docker compose up -d
 
 Open `http://localhost:8080` in your browser.
 
+#### Editing a destination
+
+On the **My Shortened URLs** page (`/urls`), click **Edit** on a row to change where a short link points. The edit form (`/urls/{code}/edit`) shows the short code as read-only and the current destination in an editable field.
+
+- The short code never changes, so existing links, QR codes, and the click count and creation date are kept.
+- The new destination is trimmed and gets an `https://` prefix if no scheme is given, then it is validated like a newly created URL. An invalid value re-displays the form with an error and nothing is changed.
+- On success you return to the list with a confirmation notice, and the public redirect `/{code}` uses the new destination right away.
+- The edit routes are protected by Basic Auth when it is enabled.
+
 ### REST API
 
 When Basic Auth is enabled, include credentials with every request (`-u username:password`).
@@ -168,6 +178,21 @@ curl http://localhost:8080/api/urls
 ```bash
 curl http://localhost:8080/api/url/my-link
 ```
+
+#### Update a URL's destination
+
+```bash
+curl -X PUT http://localhost:8080/api/url/my-link   -H "Content-Type: application/json"   -d '{"long_url": "https://example.com/new/destination"}'
+```
+
+Only the destination can be changed; the short code is immutable. The request body must be a single JSON object that contains only `long_url` (unknown fields and trailing data are rejected, and the body is limited to 1 MiB). A successful update returns `204 No Content` with no body. Errors are returned as plain text:
+
+| Status | Meaning |
+|--------|---------|
+| `400 Bad Request` | Malformed JSON, unsupported field, trailing data, missing or empty `long_url`, or invalid URL |
+| `401 Unauthorized` | Basic Auth is enabled and credentials are missing or wrong |
+| `404 Not Found` | No URL exists for this short code |
+| `500 Internal Server Error` | Unexpected server error |
 
 #### Delete a URL
 
@@ -225,6 +250,17 @@ go test ./...
 # Build
 go build -o url-shortener ./cmd
 ```
+
+### UI end-to-end tests
+
+The `e2e-tests/` directory is an isolated Maven module (Java 17, JUnit 5, Playwright for Java) that tests the web interface, currently the edit destination flow, in a real browser. Start the application first, then run:
+
+```bash
+cd e2e-tests
+mvn test -DbaseUrl=http://localhost:8080
+```
+
+The target instance must run without Basic Auth. The tests create their own short URLs with unique `e2e-` codes and delete them afterwards. The browser runs headed by default, so a desktop session is required. For CI, switch to headless mode in `BaseE2ETest`.
 
 ## License
 
